@@ -111,6 +111,7 @@ interface AppState {
     clearProcessingLogs: () => void;
     exerciseDay: boolean;
     toggleExerciseDay: () => void;
+    toggleDayExercise: (target?: 'today' | 'yesterday' | string) => void;
     celebrationDismissedDate: string | null;
     dismissCelebration: () => void;
     lastActiveDate: string | null;
@@ -289,7 +290,9 @@ export const useStore = create<AppState>()(
                         }
 
                         if (!daysMap.has(dateStr)) {
-                            daysMap.set(dateStr, { dateStr, realDateStr: date.toDateString(), kcal: 0, protein: 0, entries: [] });
+                            const realDateStr = date.toDateString();
+                            const isEx = Boolean(get().historicalExerciseDays?.includes(realDateStr));
+                            daysMap.set(dateStr, { dateStr, realDateStr, kcal: 0, protein: 0, exerciseDay: isEx, entries: [] });
                         }
 
                         const day = daysMap.get(dateStr)!;
@@ -398,6 +401,69 @@ export const useStore = create<AppState>()(
                 return { exerciseDay: newExerciseDay, historicalExerciseDays: updatedHistory };
             }),
 
+            toggleDayExercise: (target = 'today') => {
+                const todayStr = new Date().toDateString();
+                if (target === 'today' || target === todayStr) {
+                    get().toggleExerciseDay();
+                    return;
+                }
+
+                const yDate = new Date();
+                yDate.setDate(yDate.getDate() - 1);
+                const yRealDateStr = yDate.toDateString();
+                const yIso = yDate.toISOString().split('T')[0];
+
+                set((state) => {
+                    const histDays = state.historicalDays || [];
+                    const isYesterdayTarget = target === 'yesterday' || target === yRealDateStr || target.startsWith(yIso);
+
+                    const dayIndex = histDays.findIndex(d => {
+                        if (isYesterdayTarget) {
+                            return d.dateStr === 'Yesterday' || d.realDateStr === yRealDateStr || d.dateStr.startsWith(yIso);
+                        }
+                        return d.dateStr === target || d.realDateStr === target;
+                    });
+
+                    let updatedHistDays = [...histDays];
+                    let resolvedRealDate = isYesterdayTarget ? yRealDateStr : target;
+                    let currentStatus = Boolean(state.historicalExerciseDays?.includes(resolvedRealDate));
+
+                    if (dayIndex !== -1) {
+                        const day = histDays[dayIndex];
+                        resolvedRealDate = day.realDateStr || resolvedRealDate;
+                        currentStatus = Boolean(day.exerciseDay) || Boolean(state.historicalExerciseDays?.includes(resolvedRealDate));
+                        const nextStatus = !currentStatus;
+                        updatedHistDays[dayIndex] = {
+                            ...day,
+                            exerciseDay: nextStatus
+                        };
+                    } else if (isYesterdayTarget) {
+                        const nextStatus = !currentStatus;
+                        updatedHistDays.unshift({
+                            dateStr: 'Yesterday',
+                            realDateStr: yRealDateStr,
+                            kcal: state.yesterdayKcal || 0,
+                            protein: state.yesterdayProtein || 0,
+                            exerciseDay: nextStatus,
+                            entries: []
+                        });
+                    }
+
+                    const nextStatus = !currentStatus;
+                    let updatedHistEx = [...(state.historicalExerciseDays || [])];
+                    if (nextStatus) {
+                        if (!updatedHistEx.includes(resolvedRealDate)) updatedHistEx.push(resolvedRealDate);
+                    } else {
+                        updatedHistEx = updatedHistEx.filter(d => d !== resolvedRealDate && d !== target);
+                    }
+
+                    return {
+                        historicalDays: updatedHistDays,
+                        historicalExerciseDays: updatedHistEx
+                    };
+                });
+            },
+
             celebrationDismissedDate: null,
             dismissCelebration: () => set({ celebrationDismissedDate: new Date().toDateString() }),
 
@@ -409,6 +475,11 @@ export const useStore = create<AppState>()(
                 if (lastActiveDate && lastActiveDate !== todayStr) {
                     // Day changed � move consumed totals and daily entries to historicalDays with active targets
                     console.log(`[DayRollover] ${lastActiveDate} -> ${todayStr}. Yesterday: ${consumedKcal} kcal, ${consumedProtein}g protein`);
+                    const wasExerciseDay = Boolean(get().exerciseDay);
+                    let updatedHistEx = [...(get().historicalExerciseDays || [])];
+                    if (wasExerciseDay && !updatedHistEx.includes(lastActiveDate)) {
+                        updatedHistEx.push(lastActiveDate);
+                    }
                     const rolledOverDay: HistoricalDay = {
                         dateStr: lastActiveDate,
                         realDateStr: lastActiveDate,
@@ -416,6 +487,7 @@ export const useStore = create<AppState>()(
                         protein: consumedProtein,
                         targetKcal,
                         targetProtein,
+                        exerciseDay: wasExerciseDay,
                         entries: [...dailyLog]
                     };
                     const existingFiltered = (historicalDays || []).filter(h => h.dateStr !== lastActiveDate);
@@ -426,6 +498,7 @@ export const useStore = create<AppState>()(
                         consumedProtein: 0,
                         dailyLog: [],
                         exerciseDay: false,
+                        historicalExerciseDays: updatedHistEx,
                         lastActiveDate: todayStr,
                         historicalDays: [rolledOverDay, ...existingFiltered]
                     });

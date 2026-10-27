@@ -1,5 +1,15 @@
 import { createClient } from '@supabase/supabase-js';
 
+interface GeminiCandidate {
+    content?: {
+        parts?: Array<{ text?: string }>;
+    };
+}
+
+interface GeminiResponse {
+    candidates?: GeminiCandidate[];
+}
+
 export interface ApiRequest {
     headers?: Record<string, string | string[] | undefined>;
     body?: unknown;
@@ -169,7 +179,7 @@ ${JSON.stringify(analysis, null, 2)}`;
                 );
 
                 if (resp.ok) {
-                    const data = await resp.json();
+                    const data = (await resp.json()) as GeminiResponse;
                     const textPart = data?.candidates?.[0]?.content?.parts?.find((p: any) => p.text);
                     if (textPart?.text) {
                         const parsed = JSON.parse(textPart.text);
@@ -194,10 +204,13 @@ ${JSON.stringify(analysis, null, 2)}`;
         consumedFat = 0,
         targetKcal = 2000,
         targetProtein = 150,
+        targetCarbs = 0,
+        targetFat = 0,
         exerciseDay = false,
         profile = {},
         historicalSummary = '',
-        language = 'en'
+        language = 'en',
+        weeklySummary = null
     } = body;
 
     try {
@@ -210,29 +223,51 @@ ${JSON.stringify(analysis, null, 2)}`;
         const isWeekly = period === '7d';
         const isYesterday = period === 'yesterday';
 
-        const prompt = `You are a world-class, sharp, highly analytical nutrition and metabolic performance coach in the MacroTrack app.
-Your task is to perform an objective, data-driven audit of the user's ${isWeekly ? '7-day nutrition trend, weekly consistency, and metabolic trajectory' : isYesterday ? "yesterday's completed nutrition log, recovery, and macro adherence" : "daily nutrition log, macronutrient balance, nutrient timing, and recovery"}.
-Provide direct, constructive, high-impact feedback to optimize performance and body composition.
+        const weeklyInfo = weeklySummary ? `
+7-DAY AGGREGATED TELEMETRY:
+- Days Logged: ${weeklySummary.daysCount || 7} days
+- Average Daily Calorie Intake: ${weeklySummary.avgKcal} kcal (Target: ${weeklySummary.avgTargetKcal || targetKcal} kcal)
+- Average Daily Protein: ${weeklySummary.avgProtein}g (Target: ${weeklySummary.avgTargetProtein || targetProtein}g)
+- Average Daily Carbs: ${weeklySummary.avgCarbs || 0}g | Fat: ${weeklySummary.avgFat || 0}g
+- Weekly Workout Split: ${weeklySummary.gymDays || 0} Training Days, ${weeklySummary.restDays || 0} Rest Days
+- Overall Target Adherence Rate: ${weeklySummary.adherenceRate || 0}% of days within target corridor
+${weeklySummary.smartwatchBurn ? `- Smartwatch Weekly Active Energy Burn: ${weeklySummary.smartwatchBurn} kcal` : ''}
+- Total Meals Logged Across Week: ${weeklySummary.totalMeals || dailyLog.length}
+- Day-by-Day Progression:
+${(weeklySummary.dayByDay || []).map((d: any) => typeof d === 'string' ? `- ${d}` : `- ${d.date}: ${d.kcal} kcal, ${d.protein}g protein (${d.isExercise ? 'Training' : 'Rest'}, Target: ${d.targetKcal} kcal)`).join('\n') || historicalSummary || '(No day-by-day telemetry recorded)'}
+` : '';
 
-IMPORTANT: ALL TEXT STRINGS IN YOUR JSON RESPONSE (verdict, comments, title, description, directives) MUST BE IN ${langName.toUpperCase()}.
-
-USER TELEMETRY CONTEXT:
-- Audit Scope: ${isWeekly ? 'LAST 7 DAYS COMPREHENSIVE TREND AUDIT' : isYesterday ? 'YESTERDAY COMPLETED DAY AUDIT' : 'TODAY REAL-TIME AUDIT'}
-- Daily Calorie Target: ${targetKcal} kcal ${exerciseDay ? '(Active Workout Mode: +300 kcal buffer applied)' : '(Standard Base Target)'}
-- Daily Protein Target: ${targetProtein} g
-- Consumed in this period: ${consumedKcal} kcal | ${consumedProtein}g Protein | ${consumedCarbs}g Carbs | ${consumedFat}g Fat
+        const dailyInfo = `
+DAILY TELEMETRY CONTEXT:
+- Daily Calorie Target: ${targetKcal} kcal ${exerciseDay ? '(Active Workout Mode)' : '(Rest & Recovery Mode)'}
+- Daily Protein Target: ${targetProtein}g ${targetCarbs ? `| Target Carbs: ${targetCarbs}g | Target Fat: ${targetFat}g` : ''}
+- Consumed in this day: ${consumedKcal} kcal | ${consumedProtein}g Protein | ${consumedCarbs}g Carbs | ${consumedFat}g Fat
 - Workout Mode: ${exerciseDay ? 'Active Workout / Training Day' : 'Standard / Rest & Recovery Day'}
-- User Profile: Goal=${profile?.goal || 'Maintain / Recomp'}, Weight=${profile?.weight || 'N/A'} kg, Baseline Activity=${profile?.activityLevel || 'Standard'}
 - Meals Logged (with timestamps):
 ${dailyLogSummary}
 - Historical Context / Previous Days:
 ${historicalSummary || '(No previous completed days recorded)'}
+`;
+
+        const prompt = `You are a world-class, sharp, highly analytical nutrition and metabolic performance coach in the MacroTrack app (inspired by elite systems like MacroFactor and Carbon Diet Coach).
+Your task is to perform an objective, data-driven audit of the user's ${isWeekly ? '7-day nutrition trend, energy expenditure, weekly consistency, and metabolic trajectory' : isYesterday ? "yesterday's completed nutrition log, recovery, and macro adherence" : "daily nutrition log, macronutrient balance, nutrient timing, and recovery"}.
+Provide direct, constructive, high-impact feedback to optimize performance and body composition.
+
+IMPORTANT: ALL TEXT STRINGS IN YOUR JSON RESPONSE (verdict, comments, title, description, directives) MUST BE IN ${langName.toUpperCase()}.
+
+USER CONTEXT:
+- Audit Scope: ${isWeekly ? 'LAST 7 DAYS COMPREHENSIVE TREND AUDIT' : isYesterday ? 'YESTERDAY COMPLETED DAY AUDIT' : 'TODAY REAL-TIME AUDIT'}
+- User Profile: Goal=${profile?.goal || 'Maintain / Recomp'}, Weight=${profile?.weight || 'N/A'} kg, Baseline Activity=${profile?.activityLevel || 'Standard'}
+${isWeekly ? weeklyInfo : dailyInfo}
 
 AUDIT GUIDELINES:
-1. Macro Integrity: ${isWeekly ? 'Evaluate 7-day adherence consistency, protein hit rate across the week, and caloric surplus/deficit stability.' : 'Did the user hit their protein target without excessive calorie/fat overages? Is protein distribution sufficient for muscle preservation?'}
-2. Nutrient Timing & Recovery: ${isWeekly ? 'Analyze weekly training frequency and recovery nutrition consistency.' : 'Are protein feedings distributed appropriately? Are carbs strategically placed around active times?'}
-3. Metabolic Leaks & Friction: ${isWeekly ? 'Identify chronic weekly caloric leaks, weekend drift, or skipped logging.' : 'Identify hidden liquid calories, excess saturated fat, ultra-processed items, or missing pre/post fuel.'}
-4. Directives: Provide exactly 3 actionable, high-leverage tactical directives for ${isWeekly ? 'the coming week (strategic habits)' : isYesterday ? 'today (immediate course corrections and actionable steps based on yesterday)' : 'tomorrow (immediate actionable steps)'}.
+${isWeekly ? `1. Macro Integrity: Evaluate 7-day caloric balance, surplus/deficit velocity toward user's goal (${profile?.goal || 'Maintain'}), and protein consistency on training vs rest days.
+2. Energy Expenditure & Recovery: Assess workout frequency (${weeklySummary?.gymDays || 0} training days) and caloric adequacy relative to activity.
+3. Metabolic Leaks & Friction: Identify chronic weekly caloric drift, weekend overconsumption, protein shortfalls on rest days, or erratic eating habits.
+4. Tactical Directives: Provide exactly 3 actionable, high-leverage strategic rules for the upcoming 7-day cycle (including concrete caloric target adjustment suggestions of ±100-150 kcal if expenditure vs goal warrants it).` : `1. Macro Integrity: Did the user hit their protein target without excessive calorie/fat overages? Is macro distribution balanced for their specific day mode (${exerciseDay ? 'Training' : 'Rest'})?
+2. Nutrient Timing & Recovery: Are protein feedings distributed appropriately across meals (3-4 pulses of 25-40g protein for muscle protein synthesis)? Are carbs timed effectively around activity?
+3. Metabolic Leaks & Friction: Identify hidden liquid calories, excess saturated fat, ultra-processed items, or missing pre/post-fuel.
+4. Directives: Provide exactly 3 actionable, high-leverage tactical directives for ${isYesterday ? 'today (immediate course corrections and actionable steps based on yesterday)' : 'tomorrow (immediate actionable steps)'}.`}
 
 OUTPUT ONLY STRICT JSON MATCHING THIS SCHEMA:
 {
@@ -303,16 +338,6 @@ OUTPUT ONLY STRICT JSON MATCHING THIS SCHEMA:
 
         if (!geminiResponse) {
             return res.status(503).json({ error: 'All AI models unavailable', type: 'error' });
-        }
-
-        interface GeminiCandidate {
-            content?: {
-                parts?: Array<{ text?: string }>;
-            };
-        }
-
-        interface GeminiResponse {
-            candidates?: GeminiCandidate[];
         }
 
         const data = (await geminiResponse.json()) as GeminiResponse;

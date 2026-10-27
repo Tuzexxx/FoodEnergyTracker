@@ -1,10 +1,25 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useStore, EXERCISE_BONUS_KCAL, EXERCISE_BONUS_PROTEIN } from '../store/useStore';
-import { BrainCircuit, Activity, AlertTriangle, ShieldCheck, Zap, RefreshCw, CheckCircle2, Flame, Lock, Crown, LogIn } from 'lucide-react';
+import {
+    BrainCircuit,
+    Activity,
+    AlertTriangle,
+    ShieldCheck,
+    Zap,
+    RefreshCw,
+    CheckCircle2,
+    Flame,
+    Lock,
+    Crown,
+    LogIn,
+    Copy,
+    Check
+} from 'lucide-react';
 import { playSound } from '../utils/audio';
 import { isSupabaseConfigured, supabase } from '../utils/supabase';
 import { getTranslation, Language } from '../utils/i18n';
 import { isVipUser } from '../utils/vip';
+import { calculateMacroDistribution } from '../utils/calorieFormula';
 
 interface MetabolicLeak {
     title: string;
@@ -41,8 +56,13 @@ const CoachingView: React.FC = () => {
         targetKcal,
         targetProtein,
         exerciseDay,
+        toggleDayExercise,
+        customTrainingTargets,
+        customRestTargets,
+        smartwatchWeeklyBurn,
         profile,
         historicalDays,
+        historicalExerciseDays,
         language,
         session,
         lastCoachAuditDate,
@@ -54,6 +74,7 @@ const CoachingView: React.FC = () => {
     const [isTranslating, setIsTranslating] = useState(false);
     const [analysis, setAnalysis] = useState<CoachAnalysisResult | null>(null);
     const [error, setError] = useState<string | null>(null);
+    const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
 
     const isAuthenticated = Boolean(session?.user);
     const userEmail = session?.user?.email || null;
@@ -62,74 +83,274 @@ const CoachingView: React.FC = () => {
     const todayDateStr = new Date().toISOString().split('T')[0];
     const hasUsedDailyLimit = !isVip && lastCoachAuditDate === todayDateStr;
 
-    // Resolve yesterday data from historicalDays
-    const yesterdayData = useMemo(() => {
+    // Helper: Calculate day macro targets respecting custom cycling
+    const getDayTargets = useCallback((isExercise: boolean, fallbackTargetKcal: number = targetKcal, fallbackTargetProtein: number = targetProtein) => {
+        const custom = isExercise ? customTrainingTargets : customRestTargets;
+        if (custom) {
+            const fatGrams = custom.fat ?? Math.max(0, Math.round((custom.kcal - (custom.protein * 4 + custom.carbs * 4)) / 9));
+            return {
+                targetKcal: custom.kcal,
+                targetProtein: custom.protein,
+                targetCarbs: custom.carbs,
+                targetFat: fatGrams,
+                isCustom: true
+            };
+        }
+        const effKcal = fallbackTargetKcal + (isExercise ? EXERCISE_BONUS_KCAL : 0);
+        const effProtein = fallbackTargetProtein + (isExercise ? EXERCISE_BONUS_PROTEIN : 0);
+        const dist = calculateMacroDistribution(effKcal, effProtein);
+        return {
+            targetKcal: effKcal,
+            targetProtein: effProtein,
+            targetCarbs: dist.carbsGrams,
+            targetFat: dist.fatGrams,
+            isCustom: false
+        };
+    }, [targetKcal, targetProtein, customTrainingTargets, customRestTargets]);
+
+    // Resolve yesterday data strictly from historicalDays
+    const yesterdayDate = useMemo(() => {
+        const y = new Date();
+        y.setDate(y.getDate() - 1);
+        return y;
+    }, []);
+    const yesterdayDateStr = useMemo(() => yesterdayDate.toDateString(), [yesterdayDate]);
+    const yesterdayIso = useMemo(() => yesterdayDate.toISOString().split('T')[0], [yesterdayDate]);
+
+    const yesterdayDay = useMemo(() => {
         if (!historicalDays || historicalDays.length === 0) return null;
-        const yDate = new Date();
-        yDate.setDate(yDate.getDate() - 1);
-        const yIso = yDate.toISOString().split('T')[0];
-        
         return historicalDays.find(d => {
             const dObj = new Date(d.dateStr);
-            return !isNaN(dObj.getTime()) && (
-                d.dateStr.startsWith(yIso) ||
-                dObj.toDateString() === yDate.toDateString()
+            return (
+                d.dateStr === 'Yesterday' ||
+                d.realDateStr === yesterdayDateStr ||
+                d.dateStr.startsWith(yesterdayIso) ||
+                (!isNaN(dObj.getTime()) && dObj.toDateString() === yesterdayDateStr)
             );
         }) || historicalDays[0];
-    }, [historicalDays]);
+    }, [historicalDays, yesterdayDateStr, yesterdayIso]);
 
-    // Compute active payload values based on period
+    const isYesterdayExercise = useMemo(() => {
+        if (!yesterdayDay) {
+            return Boolean(historicalExerciseDays?.includes(yesterdayDateStr));
+        }
+        return Boolean(yesterdayDay.exerciseDay) || Boolean(historicalExerciseDays?.includes(yesterdayDay.realDateStr || yesterdayDateStr));
+    }, [yesterdayDay, historicalExerciseDays, yesterdayDateStr]);
+
+    // 7-Day Comprehensive Telemetry Aggregator (MacroFactor / Carbon style)
+    const weeklyData = useMemo(() => {
+        const daysList: Array<{
+            dateLabel: string;
+            dateStr: string;
+            kcal: number;
+            protein: number;
+            carbs: number;
+            fat: number;
+            isExercise: boolean;
+            targetKcal: number;
+            targetProtein: number;
+            targetCarbs: number;
+            targetFat: number;
+            mealsCount: number;
+            entries: typeof dailyLog;
+            adherenceScore: number;
+        }> = [];
+
+        // 1. Include today if meals or calories were logged
+        const todayCarbs = Math.round((dailyLog || []).reduce((sum, item) => sum + (item.carbs || 0), 0));
+        const todayFat = Math.round((dailyLog || []).reduce((sum, item) => sum + (item.fat || 0), 0));
+        const todayTargets = getDayTargets(exerciseDay);
+
+        if ((dailyLog || []).length > 0 || consumedKcal > 0) {
+            const todayKcalDiff = Math.abs(consumedKcal - todayTargets.targetKcal);
+            const todayProteinDiff = Math.max(0, todayTargets.targetProtein - consumedProtein);
+            const todayAdherence = Math.max(0, 100 - Math.round((todayKcalDiff / Math.max(1, todayTargets.targetKcal)) * 50) - Math.round((todayProteinDiff / Math.max(1, todayTargets.targetProtein)) * 50));
+
+            daysList.push({
+                dateLabel: t.coaching.today,
+                dateStr: new Date().toDateString(),
+                kcal: consumedKcal,
+                protein: consumedProtein,
+                carbs: todayCarbs,
+                fat: todayFat,
+                isExercise: exerciseDay,
+                targetKcal: todayTargets.targetKcal,
+                targetProtein: todayTargets.targetProtein,
+                targetCarbs: todayTargets.targetCarbs,
+                targetFat: todayTargets.targetFat,
+                mealsCount: (dailyLog || []).length,
+                entries: dailyLog || [],
+                adherenceScore: todayAdherence
+            });
+        }
+
+        // 2. Add historical completed days up to a total of 7 days
+        const needed = 7 - daysList.length;
+        const validHistorical = (historicalDays || []).slice(0, needed);
+
+        validHistorical.forEach((d) => {
+            const isEx = Boolean(d.exerciseDay) || Boolean(historicalExerciseDays?.includes(d.realDateStr || d.dateStr));
+            const targets = getDayTargets(isEx, d.targetKcal, d.targetProtein);
+            const carbs = Math.round((d.entries || []).reduce((sum, item) => sum + (item.carbs || 0), 0));
+            const fat = Math.round((d.entries || []).reduce((sum, item) => sum + (item.fat || 0), 0));
+
+            const kcalDiff = Math.abs(d.kcal - targets.targetKcal);
+            const proteinDiff = Math.max(0, targets.targetProtein - d.protein);
+            const adherence = Math.max(0, 100 - Math.round((kcalDiff / Math.max(1, targets.targetKcal)) * 50) - Math.round((proteinDiff / Math.max(1, targets.targetProtein)) * 50));
+
+            daysList.push({
+                dateLabel: d.dateStr,
+                dateStr: d.realDateStr || d.dateStr,
+                kcal: d.kcal,
+                protein: d.protein,
+                carbs,
+                fat,
+                isExercise: isEx,
+                targetKcal: targets.targetKcal,
+                targetProtein: targets.targetProtein,
+                targetCarbs: targets.targetCarbs,
+                targetFat: targets.targetFat,
+                mealsCount: d.entries?.length || 0,
+                entries: d.entries || [],
+                adherenceScore: adherence
+            });
+        });
+
+        const count = Math.max(1, daysList.length);
+        const totalKcal = daysList.reduce((sum, d) => sum + d.kcal, 0);
+        const totalProtein = daysList.reduce((sum, d) => sum + d.protein, 0);
+        const totalCarbs = daysList.reduce((sum, d) => sum + d.carbs, 0);
+        const totalFat = daysList.reduce((sum, d) => sum + d.fat, 0);
+        const totalTargetKcal = daysList.reduce((sum, d) => sum + d.targetKcal, 0);
+        const totalTargetProtein = daysList.reduce((sum, d) => sum + d.targetProtein, 0);
+        const totalTargetCarbs = daysList.reduce((sum, d) => sum + d.targetCarbs, 0);
+        const totalTargetFat = daysList.reduce((sum, d) => sum + d.targetFat, 0);
+        const totalMeals = daysList.reduce((sum, d) => sum + d.mealsCount, 0);
+        const gymDays = daysList.filter(d => d.isExercise).length;
+        const restDays = daysList.filter(d => !d.isExercise).length;
+
+        // Days within +-15% calories and protein >= 85% target
+        const adheredDays = daysList.filter(d => {
+            const kcalRatio = d.kcal / Math.max(1, d.targetKcal);
+            const proteinRatio = d.protein / Math.max(1, d.targetProtein);
+            return kcalRatio >= 0.85 && kcalRatio <= 1.15 && proteinRatio >= 0.85;
+        }).length;
+
+        const adherenceRate = Math.round((adheredDays / count) * 100);
+
+        return {
+            daysList,
+            daysCount: daysList.length,
+            avgKcal: Math.round(totalKcal / count),
+            avgProtein: Math.round(totalProtein / count),
+            avgCarbs: Math.round(totalCarbs / count),
+            avgFat: Math.round(totalFat / count),
+            avgTargetKcal: Math.round(totalTargetKcal / count),
+            avgTargetProtein: Math.round(totalTargetProtein / count),
+            avgTargetCarbs: Math.round(totalTargetCarbs / count),
+            avgTargetFat: Math.round(totalTargetFat / count),
+            gymDays,
+            restDays,
+            totalMeals,
+            adherenceRate,
+            smartwatchBurn: smartwatchWeeklyBurn,
+            hasData: daysList.length >= 2 || totalMeals >= 3
+        };
+    }, [dailyLog, consumedKcal, consumedProtein, exerciseDay, getDayTargets, historicalDays, historicalExerciseDays, smartwatchWeeklyBurn, t.coaching.today]);
+
+    // Active dataset for currently selected period
     const activeData = useMemo(() => {
         if (period === 'yesterday') {
-            const yEntries = yesterdayData?.entries || [];
-            const yKcal = yesterdayData?.kcal || 0;
-            const yProtein = yesterdayData?.protein || 0;
-            const yCarbs = yEntries.reduce((sum, item) => sum + (item.carbs || 0), 0);
-            const yFat = yEntries.reduce((sum, item) => sum + (item.fat || 0), 0);
-            const yTargetKcal = (yesterdayData?.targetKcal || targetKcal) + (yesterdayData?.exerciseDay ? EXERCISE_BONUS_KCAL : 0);
-            const yTargetProtein = (yesterdayData?.targetProtein || targetProtein) + (yesterdayData?.exerciseDay ? EXERCISE_BONUS_PROTEIN : 0);
+            const yEntries = yesterdayDay?.entries || [];
+            const yKcal = yesterdayDay?.kcal || 0;
+            const yProtein = yesterdayDay?.protein || 0;
+            const yCarbs = Math.round(yEntries.reduce((sum, item) => sum + (item.carbs || 0), 0));
+            const yFat = Math.round(yEntries.reduce((sum, item) => sum + (item.fat || 0), 0));
+            const targets = getDayTargets(isYesterdayExercise, yesterdayDay?.targetKcal, yesterdayDay?.targetProtein);
+            const proteinPulses = yEntries.filter(e => (e.protein || 0) >= 25).length;
 
             return {
+                period: 'yesterday' as const,
                 log: yEntries,
                 kcal: yKcal,
                 protein: yProtein,
-                carbs: Math.round(yCarbs),
-                fat: Math.round(yFat),
-                targetKcal: yTargetKcal,
-                targetProtein: yTargetProtein,
-                isExercise: Boolean(yesterdayData?.exerciseDay),
-                hasData: Boolean(yesterdayData && (yEntries.length > 0 || yKcal > 0))
+                carbs: yCarbs,
+                fat: yFat,
+                targetKcal: targets.targetKcal,
+                targetProtein: targets.targetProtein,
+                targetCarbs: targets.targetCarbs,
+                targetFat: targets.targetFat,
+                isExercise: isYesterdayExercise,
+                proteinPulses,
+                hasData: Boolean(yesterdayDay && (yEntries.length > 0 || yKcal > 0)),
+                dateLabel: yesterdayDay?.dateStr || t.coaching.yesterday
             };
         }
 
+        if (period === '7d') {
+            const allEntries = weeklyData.daysList.flatMap(d => d.entries);
+            return {
+                period: '7d' as const,
+                log: allEntries,
+                kcal: weeklyData.avgKcal,
+                protein: weeklyData.avgProtein,
+                carbs: weeklyData.avgCarbs,
+                fat: weeklyData.avgFat,
+                targetKcal: weeklyData.avgTargetKcal,
+                targetProtein: weeklyData.avgTargetProtein,
+                targetCarbs: weeklyData.avgTargetCarbs,
+                targetFat: weeklyData.avgTargetFat,
+                isExercise: weeklyData.gymDays > weeklyData.restDays,
+                proteinPulses: allEntries.filter(e => (e.protein || 0) >= 25).length,
+                hasData: weeklyData.hasData,
+                dateLabel: `${weeklyData.daysCount} d.`
+            };
+        }
+
+        // Today
         const carbs = Math.round((dailyLog || []).reduce((sum, item) => sum + (item.carbs || 0), 0));
         const fat = Math.round((dailyLog || []).reduce((sum, item) => sum + (item.fat || 0), 0));
-        const effKcal = targetKcal + (exerciseDay ? EXERCISE_BONUS_KCAL : 0);
-        const effProtein = targetProtein + (exerciseDay ? EXERCISE_BONUS_PROTEIN : 0);
+        const targets = getDayTargets(exerciseDay);
+        const proteinPulses = (dailyLog || []).filter(e => (e.protein || 0) >= 25).length;
 
         return {
+            period: 'today' as const,
             log: dailyLog || [],
             kcal: consumedKcal,
             protein: consumedProtein,
             carbs,
             fat,
-            targetKcal: effKcal,
-            targetProtein: effProtein,
+            targetKcal: targets.targetKcal,
+            targetProtein: targets.targetProtein,
+            targetCarbs: targets.targetCarbs,
+            targetFat: targets.targetFat,
             isExercise: exerciseDay,
-            hasData: (dailyLog || []).length >= 3
+            proteinPulses,
+            hasData: (dailyLog || []).length >= 3,
+            dateLabel: t.coaching.today
         };
-    }, [period, yesterdayData, dailyLog, consumedKcal, consumedProtein, targetKcal, targetProtein, exerciseDay]);
+    }, [period, yesterdayDay, isYesterdayExercise, getDayTargets, weeklyData, dailyLog, consumedKcal, consumedProtein, exerciseDay, t.coaching.yesterday, t.coaching.today]);
 
-    // Validation rule: Today requires at least 3 meals logged
-    const canRunToday = dailyLog.length >= 3;
-    const canRunPeriodData = period === 'today' ? canRunToday : period === 'yesterday' ? activeData.hasData : true;
+    // Validation rules
+    const canRunToday = (dailyLog || []).length >= 3;
+    const canRunPeriodData = period === 'today' ? canRunToday : period === 'yesterday' ? activeData.hasData : weeklyData.hasData;
     const canRunAudit = isAuthenticated && !hasUsedDailyLimit && canRunPeriodData;
 
+    // Granular Cache Key reflecting exact period, date, meal count, macros and workout mode
     const baseScopeKey = useMemo(() => {
+        if (period === '7d') {
+            return `7d_${weeklyData.daysCount}_${weeklyData.avgKcal}_${weeklyData.avgProtein}_${weeklyData.gymDays}gym_${weeklyData.totalMeals}m`;
+        }
+        if (period === 'yesterday') {
+            const yDateKey = yesterdayDay?.realDateStr || yesterdayDateStr;
+            const mealCount = yesterdayDay?.entries?.length || 0;
+            const gymTag = isYesterdayExercise ? 'gym' : 'rest';
+            return `yesterday_${yDateKey}_${yesterdayDay?.kcal || 0}_${mealCount}_${gymTag}`;
+        }
         const todayStr = new Date().toDateString();
-        const histCount = (historicalDays || []).length;
-        return `${period}_${todayStr}_${activeData.log.length}_${activeData.kcal}_${histCount}_${activeData.isExercise ? 'gym' : 'rest'}`;
-    }, [period, activeData.log.length, activeData.kcal, historicalDays, activeData.isExercise]);
+        const gymTag = exerciseDay ? 'gym' : 'rest';
+        return `today_${todayStr}_${(dailyLog || []).length}_${consumedKcal}_${consumedProtein}_${gymTag}`;
+    }, [period, weeklyData, yesterdayDay, yesterdayDateStr, isYesterdayExercise, exerciseDay, dailyLog, consumedKcal, consumedProtein]);
 
     const cacheKey = useMemo(() => {
         return `macrotrack_coach_${language}_${baseScopeKey}`;
@@ -149,7 +370,7 @@ const CoachingView: React.FC = () => {
             }
         }
 
-        // Check if an analysis exists in any other language for this scope
+        // Check if an analysis exists in any other language for this exact scope
         const allLangs: Language[] = ['en', 'cs', 'de'];
         const otherLangs = allLangs.filter(l => l !== language);
         let candidateAnalysis: CoachAnalysisResult | null = null;
@@ -166,11 +387,10 @@ const CoachingView: React.FC = () => {
         }
 
         if (candidateAnalysis) {
-            // Keep existing analysis immediately visible so nothing disappears!
+            // Keep existing analysis immediately visible
             setAnalysis(candidateAnalysis);
             setIsTranslating(true);
 
-            // Fetch translation in background
             (async () => {
                 try {
                     const { data: { session: activeSession } } = isSupabaseConfigured
@@ -230,6 +450,23 @@ const CoachingView: React.FC = () => {
         }
     };
 
+    const handleModeToggle = (e: React.MouseEvent) => {
+        e.stopPropagation();
+        playSound('click');
+        if (period === 'today') {
+            toggleDayExercise('today');
+        } else if (period === 'yesterday') {
+            toggleDayExercise('yesterday');
+        }
+    };
+
+    const handleCopyDirective = (text: string, index: number) => {
+        playSound('click');
+        navigator.clipboard?.writeText(text);
+        setCopiedIndex(index);
+        setTimeout(() => setCopiedIndex(null), 2000);
+    };
+
     const runAnalysis = useCallback(async () => {
         if (!canRunAudit) return;
 
@@ -241,7 +478,7 @@ const CoachingView: React.FC = () => {
             const { data: { session: activeSession } } = isSupabaseConfigured
                 ? await supabase.auth.getSession()
                 : { data: { session: null } };
-            
+
             if (!activeSession?.access_token) {
                 throw new Error(t.coaching.loginRequired);
             }
@@ -255,6 +492,34 @@ const CoachingView: React.FC = () => {
                 return `${d.dateStr}: ${d.kcal} kcal, ${d.protein}g protein (${d.entries?.length || 0} meals)`;
             }).join('; ');
 
+            const weeklySummary = period === '7d' ? {
+                daysCount: weeklyData.daysCount,
+                avgKcal: weeklyData.avgKcal,
+                avgProtein: weeklyData.avgProtein,
+                avgCarbs: weeklyData.avgCarbs,
+                avgFat: weeklyData.avgFat,
+                avgTargetKcal: weeklyData.avgTargetKcal,
+                avgTargetProtein: weeklyData.avgTargetProtein,
+                avgTargetCarbs: weeklyData.avgTargetCarbs,
+                avgTargetFat: weeklyData.avgTargetFat,
+                gymDays: weeklyData.gymDays,
+                restDays: weeklyData.restDays,
+                adherenceRate: weeklyData.adherenceRate,
+                totalMeals: weeklyData.totalMeals,
+                smartwatchBurn: weeklyData.smartwatchBurn,
+                dayByDay: weeklyData.daysList.map(d => ({
+                    date: d.dateLabel,
+                    kcal: d.kcal,
+                    protein: d.protein,
+                    carbs: d.carbs,
+                    fat: d.fat,
+                    isExercise: d.isExercise,
+                    targetKcal: d.targetKcal,
+                    targetProtein: d.targetProtein,
+                    meals: d.mealsCount
+                }))
+            } : null;
+
             const res = await fetch('/api/coach-analysis', {
                 method: 'POST',
                 headers,
@@ -267,7 +532,10 @@ const CoachingView: React.FC = () => {
                     consumedFat: activeData.fat,
                     targetKcal: activeData.targetKcal,
                     targetProtein: activeData.targetProtein,
+                    targetCarbs: activeData.targetCarbs,
+                    targetFat: activeData.targetFat,
                     exerciseDay: activeData.isExercise,
+                    weeklySummary,
                     profile,
                     historicalSummary,
                     language: language || 'en'
@@ -303,7 +571,7 @@ const CoachingView: React.FC = () => {
         } finally {
             setLoading(false);
         }
-    }, [canRunAudit, period, activeData, profile, historicalDays, language, cacheKey, isVip, todayDateStr, setLastCoachAuditDate, t]);
+    }, [canRunAudit, period, activeData, weeklyData, profile, historicalDays, language, cacheKey, isVip, todayDateStr, setLastCoachAuditDate, t]);
 
     const getGradeStyle = (grade: string) => {
         if (grade.startsWith('A')) return 'bg-emerald-500 text-white border-emerald-600 shadow-emerald-500/30';
@@ -334,9 +602,11 @@ const CoachingView: React.FC = () => {
         );
     };
 
-    const totalHistoricalMeals = useMemo(() => {
-        return (historicalDays || []).slice(0, 7).reduce((sum, d) => sum + (d.entries?.length || 0), 0) + dailyLog.length;
-    }, [historicalDays, dailyLog.length]);
+    // Calculate adherence deltas for Macro Adherence HUD
+    const kcalDelta = activeData.kcal - activeData.targetKcal;
+    const proteinDelta = activeData.protein - activeData.targetProtein;
+    const isKcalOnTrack = Math.abs(kcalDelta) <= Math.round(activeData.targetKcal * 0.1);
+    const isProteinOnTrack = activeData.protein >= Math.round(activeData.targetProtein * 0.9);
 
     const subtitleText = period === 'yesterday'
         ? t.coaching.yesterdaySubtitle
@@ -345,7 +615,7 @@ const CoachingView: React.FC = () => {
         : t.coaching.sevenDaysSubtitle;
 
     return (
-        <div className="w-full flex flex-col gap-6 animate-in fade-in duration-300">
+        <div className="w-full flex flex-col gap-5 animate-in fade-in duration-300">
             {/* Header & 3-Way Timeframe Switcher */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="min-w-0 flex-1">
@@ -363,23 +633,23 @@ const CoachingView: React.FC = () => {
                     </p>
                 </div>
 
-                {/* Yesterday / Today / 7 Days Toggle */}
+                {/* Switcher */}
                 <div className="bg-black/5 p-1 rounded-full border border-black/5 flex items-center gap-0.5 shadow-inner shrink-0 self-start sm:self-auto">
                     <button
                         onClick={() => setPeriod('yesterday')}
-                        className={`px-2.5 sm:px-3 py-1 rounded-full font-sans text-[11px] sm:text-xs font-bold uppercase tracking-wider transition-all ${period === 'yesterday' ? 'bg-brutal-black text-off-white shadow-sm' : 'text-brutal-black/50 hover:text-brutal-black'}`}
+                        className={`px-3 py-1 rounded-full font-sans text-[11px] sm:text-xs font-bold uppercase tracking-wider transition-all ${period === 'yesterday' ? 'bg-brutal-black text-off-white shadow-sm' : 'text-brutal-black/50 hover:text-brutal-black'}`}
                     >
                         {t.coaching.yesterday}
                     </button>
                     <button
                         onClick={() => setPeriod('today')}
-                        className={`px-2.5 sm:px-3 py-1 rounded-full font-sans text-[11px] sm:text-xs font-bold uppercase tracking-wider transition-all ${period === 'today' ? 'bg-brutal-black text-off-white shadow-sm' : 'text-brutal-black/50 hover:text-brutal-black'}`}
+                        className={`px-3 py-1 rounded-full font-sans text-[11px] sm:text-xs font-bold uppercase tracking-wider transition-all ${period === 'today' ? 'bg-brutal-black text-off-white shadow-sm' : 'text-brutal-black/50 hover:text-brutal-black'}`}
                     >
                         {t.coaching.today}
                     </button>
                     <button
                         onClick={() => setPeriod('7d')}
-                        className={`px-2.5 sm:px-3 py-1 rounded-full font-sans text-[11px] sm:text-xs font-bold uppercase tracking-wider transition-all ${period === '7d' ? 'bg-brutal-black text-off-white shadow-sm' : 'text-brutal-black/50 hover:text-brutal-black'}`}
+                        className={`px-3 py-1 rounded-full font-sans text-[11px] sm:text-xs font-bold uppercase tracking-wider transition-all ${period === '7d' ? 'bg-brutal-black text-off-white shadow-sm' : 'text-brutal-black/50 hover:text-brutal-black'}`}
                     >
                         {t.coaching.sevenDays}
                     </button>
@@ -427,12 +697,87 @@ const CoachingView: React.FC = () => {
                 </div>
             )}
 
+            {/* Macro Adherence Telemetry HUD (MacroFactor inspired) */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {/* 1. Calories */}
+                <div className="p-3.5 bg-white border-2 border-brutal-black/15 rounded-2xl flex flex-col gap-1 shadow-xs">
+                    <span className="font-sans text-[10px] uppercase tracking-wider font-bold text-brutal-black/50">
+                        {period === '7d' ? t.coaching.hudAvgDaily : t.coaching.hudCalories}
+                    </span>
+                    <div className="flex items-baseline gap-1">
+                        <span className="font-data text-xl font-black text-brutal-black">{activeData.kcal}</span>
+                        <span className="font-sans text-[11px] text-brutal-black/40">/ {activeData.targetKcal}</span>
+                    </div>
+                    <div className="flex items-center gap-1 mt-0.5">
+                        <span className={`text-[9px] font-sans font-bold uppercase px-1.5 py-0.5 rounded ${
+                            isKcalOnTrack
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : kcalDelta > 0
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-blue-100 text-blue-800'
+                        }`}>
+                            {isKcalOnTrack ? `✓ ${t.coaching.deltaOnTrack}` : `${kcalDelta > 0 ? '+' : ''}${kcalDelta} kcal`}
+                        </span>
+                    </div>
+                </div>
+
+                {/* 2. Protein */}
+                <div className="p-3.5 bg-white border-2 border-brutal-black/15 rounded-2xl flex flex-col gap-1 shadow-xs">
+                    <span className="font-sans text-[10px] uppercase tracking-wider font-bold text-brutal-black/50">
+                        {t.coaching.hudProtein}
+                    </span>
+                    <div className="flex items-baseline gap-1">
+                        <span className="font-data text-xl font-black text-brutal-black">{activeData.protein}g</span>
+                        <span className="font-sans text-[11px] text-brutal-black/40">/ {activeData.targetProtein}g</span>
+                    </div>
+                    <div className="flex items-center gap-1 mt-0.5">
+                        <span className={`text-[9px] font-sans font-bold uppercase px-1.5 py-0.5 rounded ${
+                            isProteinOnTrack ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                        }`}>
+                            {proteinDelta >= 0 ? `+${proteinDelta}g (${Math.round((activeData.protein / Math.max(1, activeData.targetProtein)) * 100)}%)` : `${proteinDelta}g`}
+                        </span>
+                    </div>
+                </div>
+
+                {/* 3. Secondary Macros: Carbs & Fat */}
+                <div className="p-3.5 bg-white border-2 border-brutal-black/15 rounded-2xl flex flex-col gap-1 shadow-xs">
+                    <span className="font-sans text-[10px] uppercase tracking-wider font-bold text-brutal-black/50">
+                        {t.coaching.hudCarbsFat}
+                    </span>
+                    <div className="flex flex-col">
+                        <span className="font-sans text-xs font-bold text-brutal-black">
+                            {activeData.carbs}g <span className="text-[10px] text-brutal-black/40 font-normal">S</span> &middot; {activeData.fat}g <span className="text-[10px] text-brutal-black/40 font-normal">T</span>
+                        </span>
+                        <span className="font-sans text-[10px] text-brutal-black/40">
+                            {t.macro.target}: {activeData.targetCarbs}g / {activeData.targetFat}g
+                        </span>
+                    </div>
+                </div>
+
+                {/* 4. Telemetry: Protein Pulses (MPS) or 7-Day Adherence */}
+                <div className="p-3.5 bg-white border-2 border-brutal-black/15 rounded-2xl flex flex-col gap-1 shadow-xs">
+                    <span className="font-sans text-[10px] uppercase tracking-wider font-bold text-brutal-black/50">
+                        {period === '7d' ? t.coaching.hudAdherence : t.coaching.hudPulses}
+                    </span>
+                    <div className="flex items-baseline gap-1">
+                        <span className="font-data text-xl font-black text-brutal-black">
+                            {period === '7d' ? `${weeklyData.adherenceRate}%` : `${activeData.proteinPulses}x`}
+                        </span>
+                    </div>
+                    <span className="text-[10px] font-sans text-brutal-black/50 truncate">
+                        {period === '7d'
+                            ? `${weeklyData.totalMeals} ${t.coaching.sevenDaysMeals}`
+                            : `${activeData.log.length} ${t.coaching.mealsLogged}`}
+                    </span>
+                </div>
+            </div>
+
             {/* Hero Card: Single Unified Action Hub */}
             <div className="brutal-card p-6 bg-black text-off-white border-2 border-brutal-black rounded-3xl shadow-xl flex flex-col gap-4 relative overflow-hidden">
-                <div className="absolute top-0 right-0 w-40 h-40 bg-emerald-500/15 rounded-full blur-3xl pointer-events-none" />
+                <div className="absolute top-0 right-0 w-44 h-44 bg-emerald-500/15 rounded-full blur-3xl pointer-events-none" />
 
-                {/* Subtitle / Scope Tag */}
-                <div className="flex items-center justify-between">
+                {/* Scope & Interactive Day Mode Pill */}
+                <div className="flex items-center justify-between flex-wrap gap-2">
                     <div className="flex items-center gap-2">
                         <div className="p-2 bg-emerald-600/30 rounded-xl text-emerald-400 border border-emerald-500/30">
                             <BrainCircuit size={18} className={loading || isTranslating ? "animate-spin" : "animate-pulse"} />
@@ -441,37 +786,55 @@ const CoachingView: React.FC = () => {
                             <span className="font-sans text-[9px] uppercase tracking-[0.25em] opacity-60 font-bold block">
                                 {t.coaching.bannerTag}
                             </span>
-                            <span className="font-sans text-xs opacity-75 flex items-center gap-1.5 font-medium">
-                                {period === 'yesterday' ? (
-                                    <>
-                                        <Activity size={12} className="text-emerald-400" />
-                                        {activeData.isExercise ? t.coaching.activityModeGym : t.coaching.activityModeRest} &middot; {activeData.log.length} {t.coaching.yesterdayMeals}
-                                    </>
-                                ) : period === 'today' ? (
-                                    <>
-                                        {activeData.isExercise ? <Flame size={12} className="text-amber-400 fill-amber-400" /> : <Activity size={12} className="text-emerald-400" />}
-                                        {activeData.isExercise ? t.coaching.activityModeGym : t.coaching.activityModeRest} &middot; {dailyLog.length} {t.coaching.mealsLogged}
-                                    </>
-                                ) : (
-                                    <>
-                                        <Activity size={12} className="text-emerald-400" />
-                                        {totalHistoricalMeals} {t.coaching.sevenDaysMeals}
-                                    </>
-                                )}
+                            <span className="font-sans text-xs opacity-80 font-semibold">
+                                {period === 'yesterday'
+                                    ? `${t.coaching.yesterday} &middot; ${activeData.log.length} ${t.coaching.yesterdayMeals}`
+                                    : period === 'today'
+                                    ? `${t.coaching.today} &middot; ${(dailyLog || []).length} ${t.coaching.mealsLogged}`
+                                    : `${weeklyData.daysCount} dní &middot; ${weeklyData.totalMeals} ${t.coaching.sevenDaysMeals}`}
                             </span>
                         </div>
                     </div>
 
-                    {isVip ? (
-                        <span className="inline-flex items-center gap-1 bg-amber-400/20 text-amber-300 border border-amber-400/40 px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider">
-                            <Crown size={11} className="text-amber-400 fill-amber-400" />
-                            VIP UNLIMITED
-                        </span>
-                    ) : hasUsedDailyLimit ? (
-                        <span className="text-[9px] font-sans font-bold uppercase tracking-wider text-white/50 bg-white/10 px-2 py-0.5 rounded-full">
-                            1/1 USED TODAY
-                        </span>
-                    ) : null}
+                    {/* Interactive Workout / Rest Day Toggle Button */}
+                    <div className="flex items-center gap-2">
+                        {period === '7d' ? (
+                            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-sans font-bold uppercase tracking-wider bg-white/10 text-white border border-white/20 shadow-xs">
+                                <Flame size={13} className="text-amber-400 fill-amber-400" />
+                                <span>{t.coaching.gymDaysRatio.replace('{gym}', weeklyData.gymDays.toString()).replace('{rest}', weeklyData.restDays.toString())}</span>
+                                {weeklyData.smartwatchBurn ? (
+                                    <span className="bg-amber-400/20 text-amber-300 px-1.5 py-0.5 rounded text-[9px] ml-1">
+                                        🔥 {weeklyData.smartwatchBurn} kcal
+                                    </span>
+                                ) : null}
+                            </div>
+                        ) : (
+                            <button
+                                onClick={handleModeToggle}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-sans font-bold uppercase tracking-wider transition-all shadow-sm active:scale-95 cursor-pointer border ${
+                                    activeData.isExercise
+                                        ? 'bg-signal-red text-white border-red-500 shadow-[0_0_12px_rgba(255,51,51,0.5)] animate-pulse'
+                                        : 'bg-white/10 text-white/90 hover:bg-white/20 border-white/20'
+                                }`}
+                                title={activeData.isExercise ? t.coaching.clickToSwitchToRest : t.coaching.clickToSwitchToGym}
+                            >
+                                <Flame size={13} className={activeData.isExercise ? 'fill-white' : 'text-amber-400'} />
+                                <span>{activeData.isExercise ? t.coaching.activityModeGymActive : t.coaching.activityModeRestActive}</span>
+                                <span className="text-[8px] opacity-60 ml-0.5 hidden sm:inline">({t.macro.clickToToggle})</span>
+                            </button>
+                        )}
+
+                        {isVip ? (
+                            <span className="inline-flex items-center gap-1 bg-amber-400/20 text-amber-300 border border-amber-400/40 px-2.5 py-1 rounded-full text-[9px] font-bold uppercase tracking-wider">
+                                <Crown size={11} className="text-amber-400 fill-amber-400" />
+                                VIP
+                            </span>
+                        ) : hasUsedDailyLimit ? (
+                            <span className="text-[9px] font-sans font-bold uppercase tracking-wider text-white/50 bg-white/10 px-2 py-1 rounded-full">
+                                1/1 USED
+                            </span>
+                        ) : null}
+                    </div>
                 </div>
 
                 {/* Result Grade & Verdict or Ready Callout */}
@@ -510,13 +873,13 @@ const CoachingView: React.FC = () => {
                                 : period === 'yesterday' && !activeData.hasData
                                 ? t.coaching.noYesterdayData
                                 : period === 'today' && !canRunToday
-                                ? t.coaching.minMealsRequired.replace('{count}', dailyLog.length.toString())
+                                ? t.coaching.minMealsRequired.replace('{count}', (dailyLog || []).length.toString())
                                 : t.coaching.emptyDescription}
                         </p>
                     </div>
                 )}
 
-                {/* Single Primary Action Button with Auth, Daily Limit & 3-Meal Validation */}
+                {/* Action Button */}
                 <div className="pt-1 flex flex-col gap-2">
                     {!isAuthenticated ? (
                         <button
@@ -551,7 +914,7 @@ const CoachingView: React.FC = () => {
                                     <Lock size={15} className="text-amber-400" />
                                     <span>
                                         {period === 'today'
-                                            ? t.coaching.minMealsRequired.replace('{count}', dailyLog.length.toString())
+                                            ? t.coaching.minMealsRequired.replace('{count}', (dailyLog || []).length.toString())
                                             : t.coaching.noYesterdayData}
                                     </span>
                                 </>
@@ -571,13 +934,13 @@ const CoachingView: React.FC = () => {
 
                     {isAuthenticated && period === 'today' && !canRunToday && !hasUsedDailyLimit && (
                         <span className="text-[10px] text-amber-300/80 font-sans text-center">
-                            ⚡ {t.coaching.minMealsRequired.replace('{count}', dailyLog.length.toString())}
+                            ⚡ {t.coaching.minMealsRequired.replace('{count}', (dailyLog || []).length.toString())}
                         </span>
                     )}
                 </div>
             </div>
 
-            {/* Loading State Spinner when analyzing from scratch */}
+            {/* Loading State Spinner */}
             {loading && !analysis && (
                 <div className="flex flex-col gap-3 py-6 items-center justify-center text-center opacity-75 animate-in fade-in">
                     <div className="w-10 h-10 rounded-full border-3 border-emerald-200 border-t-emerald-600 animate-spin" />
@@ -660,26 +1023,43 @@ const CoachingView: React.FC = () => {
                     {/* Tactical Directives */}
                     {analysis.directives && analysis.directives.length > 0 && (
                         <div className="flex flex-col gap-2.5 pt-1">
-                            <div className="flex items-center gap-1.5 px-1">
-                                <CheckCircle2 size={14} className="text-emerald-600" />
-                                <h3 className="font-sans text-[11px] uppercase tracking-[0.2em] font-bold opacity-60">
-                                    {period === 'yesterday'
-                                        ? t.coaching.directivesTitleYesterday
-                                        : period === 'today'
-                                        ? t.coaching.directivesTitle
-                                        : t.coaching.directivesTitleWeekly}
-                                </h3>
+                            <div className="flex items-center justify-between px-1">
+                                <div className="flex items-center gap-1.5">
+                                    <CheckCircle2 size={14} className="text-emerald-600" />
+                                    <h3 className="font-sans text-[11px] uppercase tracking-[0.2em] font-bold opacity-60">
+                                        {period === 'yesterday'
+                                            ? t.coaching.directivesTitleYesterday
+                                            : period === 'today'
+                                            ? t.coaching.directivesTitle
+                                            : t.coaching.directivesTitleWeekly}
+                                    </h3>
+                                </div>
+                                <button
+                                    onClick={() => handleCopyDirective(analysis.directives.map((d, i) => `${i + 1}. ${d}`).join('\n'), -1)}
+                                    className="text-[10px] font-sans font-bold text-brutal-black/60 hover:text-brutal-black flex items-center gap-1 px-2 py-0.5 rounded-md hover:bg-black/5 transition"
+                                >
+                                    {copiedIndex === -1 ? <Check size={11} className="text-emerald-600" /> : <Copy size={11} />}
+                                    <span>{copiedIndex === -1 ? 'Zkopírováno' : 'Kopírovat vše'}</span>
+                                </button>
                             </div>
 
                             <div className="flex flex-col gap-2">
                                 {analysis.directives.map((directive, idx) => (
-                                    <div key={idx} className="p-3.5 bg-white border-2 border-brutal-black/20 rounded-2xl flex items-start gap-3 shadow-xs">
-                                        <span className="w-5 h-5 rounded-full bg-brutal-black text-white font-data text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+                                    <div
+                                        key={idx}
+                                        onClick={() => handleCopyDirective(directive, idx)}
+                                        className="p-3.5 bg-white border-2 border-brutal-black/20 rounded-2xl flex items-start gap-3 shadow-xs hover:border-brutal-black/40 transition cursor-pointer group"
+                                        title="Klepnutím zkopírovat direktivu"
+                                    >
+                                        <span className="w-5 h-5 rounded-full bg-brutal-black text-white font-data text-xs font-bold flex items-center justify-center shrink-0 mt-0.5 group-hover:bg-emerald-600 transition">
                                             {idx + 1}
                                         </span>
                                         <p className="text-xs font-sans font-semibold text-brutal-black leading-snug flex-1">
                                             {directive}
                                         </p>
+                                        <div className="opacity-0 group-hover:opacity-100 transition shrink-0 text-brutal-black/40 pt-0.5">
+                                            {copiedIndex === idx ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
+                                        </div>
                                     </div>
                                 ))}
                             </div>

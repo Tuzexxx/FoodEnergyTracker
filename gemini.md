@@ -41,6 +41,14 @@ Using the **Mifflin-St Jeor** skill-set, the AI can automatically recalculate an
 ### 5. Multi-Lingual Fluency
 Natively understands and parses Czech and English inputs, translating them into the standardized English internal data format while preserving the user's original intent in the description.
 
+### 6. AI Strategic Coaching & Metabolic Audit
+World-class nutrition checkup and weekly check-in module inspired by MacroFactor and Carbon Diet Coach:
+- **Yesterday, Today & 7-Day Trend Audits**: Separate daily operational audits vs. weekly strategic trend check-ins.
+- **Dynamic Workout Status & Macro-Cycling**: Evaluates performance against live custom training/rest targets, with direct 1-tap toggling in the UI and persistent lineage in `historicalDays`.
+- **True 7-Day Telemetry Aggregation**: Aggregates average daily calories, protein, carbs, fat, training split (e.g. 4/7), adherence corridor %, and active smartwatch expenditure.
+- **Macro Adherence HUD & MPS Tracking**: Real-time visual telemetry showing calorie delta chips, target achievement %, and Muscle Protein Synthesis pulses (feedings ≥ 25g protein).
+- **Tactical Directives & Actionable Leaks**: Directives with 1-click clipboard copy for actionable daily and weekly habits.
+
 ---
 
 ## 🛠️ Project Context & Logic

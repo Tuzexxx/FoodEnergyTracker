@@ -110,6 +110,22 @@ export interface Translations {
         vipUnlimitedBadge: string;
         dailyQuota: string;
         translatingAnalysis: string;
+        activityModeGymActive: string;
+        activityModeRestActive: string;
+        clickToSwitchToGym: string;
+        clickToSwitchToRest: string;
+        hudCalories: string;
+        hudProtein: string;
+        hudCarbsFat: string;
+        hudPulses: string;
+        hudAdherence: string;
+        hudAvgDaily: string;
+        hudSmartwatchBurn: string;
+        gymDaysRatio: string;
+        deltaOnTrack: string;
+        deltaOver: string;
+        deltaUnder: string;
+        recalculateForMode: string;
     };
     dailyLog: {
         todayLog: string;
@@ -323,6 +339,22 @@ export const translations: Record<Language, Translations> = {
             vipUnlimitedBadge: 'VIP Unlimited Access',
             dailyQuota: 'Daily Quota: 1/1 Used',
             translatingAnalysis: 'Translating analysis...',
+            activityModeGymActive: 'Training Day (Active)',
+            activityModeRestActive: 'Rest Day (Recovery)',
+            clickToSwitchToGym: 'Click to switch to Training Day',
+            clickToSwitchToRest: 'Click to switch to Rest Day',
+            hudCalories: 'Calories',
+            hudProtein: 'Protein',
+            hudCarbsFat: 'Carbs / Fat',
+            hudPulses: 'MPS Feedings (≥25g)',
+            hudAdherence: 'Goal Adherence',
+            hudAvgDaily: 'Daily Average',
+            hudSmartwatchBurn: 'Smartwatch Active Burn',
+            gymDaysRatio: '{gym} training / {rest} rest',
+            deltaOnTrack: 'On Track',
+            deltaOver: 'over target',
+            deltaUnder: 'under target',
+            recalculateForMode: 'Recalculate for new day mode',
         },
         dailyLog: {
             todayLog: "Today's Log",
@@ -534,6 +566,22 @@ export const translations: Record<Language, Translations> = {
             vipUnlimitedBadge: 'VIP Neomezený přístup',
             dailyQuota: 'Denní kvóta: 1/1 vyčerpáno',
             translatingAnalysis: 'Překládám analýzu do češtiny...',
+            activityModeGymActive: 'Tréninkový den (Aktivní)',
+            activityModeRestActive: 'Odpočinkový den (Regenerace)',
+            clickToSwitchToGym: 'Klikněte pro přepnutí na Trénink',
+            clickToSwitchToRest: 'Klikněte pro přepnutí na Odpočinek',
+            hudCalories: 'Kalorie',
+            hudProtein: 'Bílkoviny',
+            hudCarbsFat: 'Sacharidy / Tuky',
+            hudPulses: 'MPS Dávky (≥25g)',
+            hudAdherence: 'Úspěšnost cílů',
+            hudAvgDaily: 'Denní průměr',
+            hudSmartwatchBurn: 'Aktivní výdej z hodinek',
+            gymDaysRatio: '{gym} tréninkových / {rest} odpočinkových',
+            deltaOnTrack: 'V normě',
+            deltaOver: 'nad cíl',
+            deltaUnder: 'pod cíl',
+            recalculateForMode: 'Přepočítat pro nový režim dne',
         },
         dailyLog: {
             todayLog: 'Dnešní přehled',
@@ -745,6 +793,22 @@ export const translations: Record<Language, Translations> = {
             vipUnlimitedBadge: 'VIP Unbegrenzter Zugriff',
             dailyQuota: 'Tageskontingent: 1/1 verbraucht',
             translatingAnalysis: 'Übersetze Analyse ins Deutsche...',
+            activityModeGymActive: 'Trainingstag (Aktiv)',
+            activityModeRestActive: 'Ruhetag (Regeneration)',
+            clickToSwitchToGym: 'Klicken für Trainingstag',
+            clickToSwitchToRest: 'Klicken für Ruhetag',
+            hudCalories: 'Kalorien',
+            hudProtein: 'Protein',
+            hudCarbsFat: 'Kohlenhydrate / Fett',
+            hudPulses: 'MPS Portionen (≥25g)',
+            hudAdherence: 'Zielerreichung',
+            hudAvgDaily: 'Tagesdurchschnitt',
+            hudSmartwatchBurn: 'Smartwatch Aktivität',
+            gymDaysRatio: '{gym} Training / {rest} Ruhe',
+            deltaOnTrack: 'Im Zielbereich',
+            deltaOver: 'über Ziel',
+            deltaUnder: 'unter Ziel',
+            recalculateForMode: 'Für neuen Modus neu berechnen',
         },
         dailyLog: {
             todayLog: 'Heutiges Protokoll',
