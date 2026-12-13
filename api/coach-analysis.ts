@@ -1,14 +1,49 @@
 import { createClient } from '@supabase/supabase-js';
+import { callGeminiJson, extractJsonObject } from './_gemini';
 
-interface GeminiCandidate {
-    content?: {
-        parts?: Array<{ text?: string }>;
-    };
-}
-
-interface GeminiResponse {
-    candidates?: GeminiCandidate[];
-}
+const COACH_ANALYSIS_SCHEMA: Record<string, unknown> = {
+    type: 'object',
+    properties: {
+        type: { type: 'string', enum: ['success'] },
+        grade: { type: 'string', enum: ['A+', 'A', 'B', 'C', 'D', 'F'] },
+        score: { type: 'number' },
+        verdict: { type: 'string' },
+        macroIntegrity: {
+            type: 'object',
+            properties: {
+                status: { type: 'string', enum: ['PASS', 'WARNING', 'CRITICAL'] },
+                score: { type: 'number' },
+                comment: { type: 'string' },
+            },
+            required: ['status', 'score', 'comment'],
+        },
+        nutrientTiming: {
+            type: 'object',
+            properties: {
+                status: { type: 'string', enum: ['OPTIMAL', 'SUBOPTIMAL', 'CRITICAL'] },
+                comment: { type: 'string' },
+            },
+            required: ['status', 'comment'],
+        },
+        metabolicLeaks: {
+            type: 'array',
+            items: {
+                type: 'object',
+                properties: {
+                    title: { type: 'string' },
+                    description: { type: 'string' },
+                    severity: { type: 'string', enum: ['high', 'medium', 'low'] },
+                },
+                required: ['title', 'description', 'severity'],
+            },
+        },
+        directives: {
+            type: 'array',
+            items: { type: 'string' },
+        },
+    },
+    required: ['type', 'grade', 'score', 'verdict', 'macroIntegrity', 'nutrientTiming', 'metabolicLeaks', 'directives'],
+};
 
 export interface ApiRequest {
     headers?: Record<string, string | string[] | undefined>;
@@ -132,11 +167,6 @@ export default async function handler(req: ApiRequest & { method?: string }, res
         return res.status(500).json({ error: 'API key not configured', type: 'error' });
     }
 
-    const MODELS = [
-        'gemini-3.6-flash',
-        'gemini-3.5-flash-lite',
-    ];
-
     // Handle Translation of existing Coaching Analysis
     if (isTranslateMode) {
         const { analysis, language = 'en' } = body;
@@ -157,37 +187,21 @@ TRANSLATION RULES:
 INPUT JSON:
 ${JSON.stringify(analysis, null, 2)}`;
 
-        const requestBody = JSON.stringify({
-            system_instruction: {
-                parts: [{ text: "Always return a valid, well-formed JSON object without markdown fences or conversational text." }]
-            },
-            contents: [{
-                parts: [{ text: translatePrompt }]
-            }],
-            generationConfig: { responseMimeType: 'application/json' },
+        const translateResult = await callGeminiJson({
+            apiKey,
+            systemInstruction: 'Always return a valid, well-formed JSON object without markdown fences or conversational text.',
+            parts: [{ text: translatePrompt }],
+            thinkingLevel: 'LOW',
+            responseJsonSchema: COACH_ANALYSIS_SCHEMA,
+            logTag: 'coach-translate',
         });
 
-        for (const model of MODELS) {
+        if (translateResult.ok) {
             try {
-                const resp = await fetch(
-                    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-                    {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: requestBody,
-                    }
-                );
-
-                if (resp.ok) {
-                    const data = (await resp.json()) as GeminiResponse;
-                    const textPart = data?.candidates?.[0]?.content?.parts?.find((p: any) => p.text);
-                    if (textPart?.text) {
-                        const parsed = JSON.parse(textPart.text);
-                        return res.status(200).json(parsed);
-                    }
-                }
+                const parsed = extractJsonObject(translateResult.text);
+                return res.status(200).json(parsed);
             } catch (err) {
-                console.warn(`[coach-translate] Model ${model} failed:`, err);
+                console.warn('[coach-translate] Failed to parse translated JSON:', err);
             }
         }
 
@@ -298,63 +312,25 @@ OUTPUT ONLY STRICT JSON MATCHING THIS SCHEMA:
   ]
 }`;
 
-        const requestBody = JSON.stringify({
-            system_instruction: {
-                parts: [{ text: "Always return a valid, well-formed JSON object without markdown fences or additional conversational text." }]
-            },
-            contents: [{
-                parts: [{ text: prompt }]
-            }],
-            generationConfig: { responseMimeType: 'application/json' },
+        const geminiResult = await callGeminiJson({
+            apiKey,
+            systemInstruction: 'Always return a valid, well-formed JSON object without markdown fences or additional conversational text.',
+            parts: [{ text: prompt }],
+            thinkingLevel: 'MEDIUM',
+            responseJsonSchema: COACH_ANALYSIS_SCHEMA,
+            logTag: 'coach-analysis',
         });
 
-        let geminiResponse: Response | null = null;
-        let lastError = '';
-
-        for (const model of MODELS) {
-            console.log(`[coach-analysis] Trying model: ${model}`);
-            try {
-                const resp = await fetch(
-                    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-                    {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: requestBody,
-                    }
-                );
-
-                if (resp.ok) {
-                    geminiResponse = resp;
-                    break;
-                }
-
-                lastError = await resp.text();
-                console.warn(`[coach-analysis] Model ${model} failed (${resp.status}):`, lastError);
-            } catch (err: any) {
-                lastError = err.message || String(err);
-                console.warn(`[coach-analysis] Model ${model} exception:`, lastError);
-            }
-        }
-
-        if (!geminiResponse) {
+        if (!geminiResult.ok) {
             return res.status(503).json({ error: 'All AI models unavailable', type: 'error' });
         }
 
-        const data = (await geminiResponse.json()) as GeminiResponse;
-        const candidate = data.candidates?.[0];
-        const textPart = candidate?.content?.parts?.find((p: any) => p.text);
-        if (!textPart || !textPart.text) {
-            return res.status(500).json({ error: 'No response from AI coach', type: 'error' });
-        }
-
-        const resultText = textPart.text;
-        const firstBrace = resultText.indexOf('{');
-        const lastBrace = resultText.lastIndexOf('}');
-        if (firstBrace === -1 || lastBrace === -1 || lastBrace < firstBrace) {
+        let parsed: Record<string, unknown>;
+        try {
+            parsed = extractJsonObject(geminiResult.text);
+        } catch {
             return res.status(500).json({ error: 'Invalid JSON response from AI', type: 'error' });
         }
-
-        const parsed = JSON.parse(resultText.substring(firstBrace, lastBrace + 1));
 
         // Mark today as audited for non-VIP user
         if (!authContext.isVip) {

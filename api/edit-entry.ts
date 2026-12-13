@@ -1,4 +1,26 @@
 import { createClient } from '@supabase/supabase-js';
+import { callGeminiJson, extractJsonObject } from './_gemini';
+
+const EDIT_RESPONSE_SCHEMA: Record<string, unknown> = {
+    type: 'object',
+    properties: {
+        type: { type: 'string', enum: ['success'] },
+        aiMessage: { type: 'string' },
+        data: {
+            type: 'object',
+            properties: {
+                name: { type: 'string' },
+                kcal: { type: 'number' },
+                protein: { type: 'number' },
+                carbs: { type: 'number' },
+                fat: { type: 'number' },
+                requiresReview: { type: 'boolean' },
+            },
+            required: ['name', 'kcal', 'protein', 'carbs', 'fat', 'requiresReview'],
+        },
+    },
+    required: ['type', 'aiMessage', 'data'],
+};
 
 export interface ApiRequest {
     headers?: Record<string, string | string[] | undefined>;
@@ -173,86 +195,24 @@ SUCCESS FORMAT:
   }
 }`;
 
-                                const MODELS = [
-            'gemini-3.6-flash',
-            'gemini-3.5-flash-lite',
-        ];
-
-        const requestBody = JSON.stringify({
-            system_instruction: {
-                parts: [{ text: "Output strictly JSON format." }]
-            },
-            contents: [{
-                parts: [{ text: prompt }]
-            }],
-            generationConfig: { responseMimeType: 'application/json' },
+        const geminiResult = await callGeminiJson({
+            apiKey,
+            systemInstruction: 'Output strictly JSON format.',
+            parts: [{ text: prompt }],
+            thinkingLevel: 'LOW',
+            responseJsonSchema: EDIT_RESPONSE_SCHEMA,
+            logTag: 'edit-entry',
         });
 
-        let geminiResponse: Response | null = null;
-        let lastError = '';
-
-                for (const model of MODELS) {
-            console.log(`[edit-entry] Trying model: ${model}`);
-            try {
-                const resp = await fetch(
-                    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-                    {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: requestBody,
-                    }
-                );
-
-                if (resp.ok) {
-                    geminiResponse = resp;
-                    break;
-                }
-
-                lastError = await resp.text();
-                console.warn(`[edit-entry] Model ${model} failed (${resp.status}):`, lastError);
-            } catch (err: any) {
-                lastError = err.message || String(err);
-                console.warn(`[edit-entry] Model ${model} exception:`, lastError);
-            }
-        }
-
-        if (!geminiResponse) {
+        if (!geminiResult.ok) {
             return res.status(503).json({ error: 'All AI models unavailable', type: 'error' });
         }
 
-        interface GeminiCandidate {
-    content?: {
-        parts?: Array<{ text?: string }>;
-    };
-}
-
-interface GeminiResponse {
-    candidates?: GeminiCandidate[];
-}
-
-        const data = (await geminiResponse.json()) as GeminiResponse;
-        const candidate = data.candidates?.[0];
-        if (!candidate || !candidate.content || !candidate.content.parts) {
-            return res.status(500).json({ error: 'Unexpected response format from AI', type: 'error' });
-        }
-
-        const textPart = candidate.content.parts.find((p: any) => p.text);
-        if (!textPart) {
-            return res.status(500).json({ error: 'No text returned from AI', type: 'error' });
-        }
-
-        const resultText = textPart.text;
+        const resultText = geminiResult.text;
         let result;
 
         try {
-            const firstBrace = resultText.indexOf('{');
-            const lastBrace = resultText.lastIndexOf('}');
-            if (firstBrace !== -1 && lastBrace !== -1 && lastBrace >= firstBrace) {
-                const jsonString = resultText.substring(firstBrace, lastBrace + 1);
-                result = JSON.parse(jsonString);
-            } else {
-                throw new Error("No JSON object braces found in response");
-            }
+            result = extractJsonObject<Record<string, unknown>>(resultText);
         } catch {
             console.warn("Gemini output was not valid JSON.", resultText);
             return res.status(400).json({ error: "Failed to parse AI modifications." });

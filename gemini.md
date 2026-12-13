@@ -4,13 +4,13 @@ This document serves as the central intelligence log for the **Smart AI Macro Tr
 
 ---
 
-## 🛰️ AI Architecture (Gemini 3.1 Flash Lite)
+## 🛰️ AI Architecture (Gemini 4 Hydrogen + Fallback Chain)
 
-The application leverages **Gemini 3.1 Flash Lite** via a Vercel Serverless Function (`/api/analyze.ts`) for high-speed food logging and image telemetry.
+The application leverages **Gemini 4 Hydrogen** (`gemini-4-hydrogen`, fallback `gemini-3.8-flash` $\rightarrow$ `gemini-3.5-flash-lite`) via shared helper `api/_gemini.ts` across `/api/analyze.ts` (`LOW` for text, `MEDIUM` for photos), `/api/edit-entry.ts` (`LOW`), and `/api/coach-analysis.ts` (`MEDIUM` for audits, `LOW` for translations), with `responseJsonSchema` structured output.
 
 ### Core Capabilities
 - **Multi-Modal Analysis**: Processes both natural language (Czech/English) and photographic input.
-- **Brand Intelligence**: Integrated with **Google Search** to retrieve exact nutritional data for specific product brands (e.g., "Gustavo Gusto pizza").
+- **Brand Intelligence**: Uses product nutritional knowledge when well-known, or falls back to closest standard equivalent with `requiresReview: true`.
 - **Dynamic Interrogation**: If a request is fundamentally unparseable, the AI generates a "Clarification" response with context-aware options.
 - **Graceful Assumptions**: If an entry is ambiguous (e.g., "1 bowl of soup"), the AI makes a statistically likely guess and flags it for user review (`requiresReview: true`).
 

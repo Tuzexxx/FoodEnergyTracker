@@ -1,4 +1,30 @@
 import { createClient } from '@supabase/supabase-js';
+import { callGeminiJson, extractJsonObject, type GeminiPart } from './_gemini';
+
+const ANALYZE_RESPONSE_SCHEMA: Record<string, unknown> = {
+    type: 'object',
+    properties: {
+        type: { type: 'string', enum: ['success', 'clarification'] },
+        data: {
+            type: 'object',
+            properties: {
+                name: { type: 'string' },
+                kcal: { type: 'number' },
+                protein: { type: 'number' },
+                carbs: { type: 'number' },
+                fat: { type: 'number' },
+                requiresReview: { type: 'boolean' },
+            },
+            required: ['name', 'kcal', 'protein', 'carbs', 'fat', 'requiresReview'],
+        },
+        question: { type: 'string' },
+        options: {
+            type: 'array',
+            items: { type: 'string' },
+        },
+    },
+    required: ['type'],
+};
 
 export interface ApiRequest {
     headers?: Record<string, string | string[] | undefined>;
@@ -146,7 +172,7 @@ Always output ONLY a strict JSON object. Do not output any conversational text b
 
 RULES:
 1. If the food entry (text or image) is clear and has a plausible consumed quantity, estimate the macros and set 'requiresReview' to false.
-2. CRITICAL - SPECIFIC BRANDS: If the user provides a specific brand or product name (e.g., "Gustavo Gusto pizza"), you MUST use Google Search to find the exact nutritional values for that specific brand before estimating.
+2. CRITICAL - SPECIFIC BRANDS: If the user provides a specific brand or product name (e.g., "Gustavo Gusto pizza"), use accurate nutritional values for that specific product when well-known; if uncertain about the exact product formulation, estimate from the closest standard equivalent and set 'requiresReview' to true.
 3. CRITICAL - AMBIGUITY & GRACEFUL ASSUMPTION: If the portion is ambiguous (e.g., "salad" or an image without scale), DO NOT ask for clarification. Make a mathematically sound, educated guess based on statistical average portion sizes (e.g., "1 average medium bowl of mixed salad (approx 300g)"). If you have to make an assumption like this, you MUST set the 'requiresReview' flag to true.
 4. If an image is just ingredients or a nutrition label per 100g, assume a standard single serving size for that food type and set 'requiresReview' to true.
 5. CRITICAL - ALWAYS USE METRIC: The description after the '*Title*' marker MUST ALWAYS include precise metric weights (grams or ml). Never just say "1 bowl" or "2 pieces" without adding "(approx Xg)" or "(X ml)".
@@ -176,14 +202,14 @@ CLARIFICATION FORMAT:
   "options": ["<Option 1>", "<Option 2>", "<Option 3>"]
 }`;
 
-        const parts: any[] = [];
+        const parts: GeminiPart[] = [];
 
         if (input) {
             parts.push({ text: `User request: ${input}` });
         }
 
         if (image) {
-            const match = image.match(/^data:(image\/[a-zA-Z]+);base64,(.+)$/);
+            const match = image.match(/^data:(image\/[a-zA-Z0-9.-]+);base64,(.+)$/);
             if (match) {
                 parts.push({
                     inline_data: {
@@ -194,93 +220,24 @@ CLARIFICATION FORMAT:
             }
         }
 
-                                const MODELS = [
-            'gemini-3.6-flash',
-            'gemini-3.5-flash-lite',
-        ];
+        const geminiResult = await callGeminiJson({
+            apiKey,
+            systemInstruction: prompt,
+            parts,
+            thinkingLevel: image ? 'MEDIUM' : 'LOW',
+            responseJsonSchema: ANALYZE_RESPONSE_SCHEMA,
+            logTag: 'analyze',
+        });
 
-        const requestBodyObj: any = {
-            system_instruction: {
-                parts: [{ text: prompt }]
-            },
-            contents: [{ parts }],
-            generationConfig: { responseMimeType: 'application/json' },
-        };
-
-        // Google Search Grounding tool is only supported for text inputs, NOT multimodal/image inputs
-
-        const requestBody = JSON.stringify(requestBodyObj);
-
-        let geminiResponse: Response | null = null;
-        let lastError = '';
-
-                for (const model of MODELS) {
-            console.log(`[analyze] Trying model: ${model}`);
-            try {
-                const resp = await fetch(
-                    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-                    {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: requestBody,
-                    }
-                );
-
-                if (resp.ok) {
-                    geminiResponse = resp;
-                    break;
-                }
-
-                lastError = await resp.text();
-                console.warn(`[analyze] Model ${model} failed (${resp.status}):`, lastError);
-            } catch (err: any) {
-                lastError = err.message || String(err);
-                console.warn(`[analyze] Model ${model} exception:`, lastError);
-            }
+        if (!geminiResult.ok) {
+            return res.status(503).json({ error: `All AI models unavailable. Last error: ${geminiResult.lastError.substring(0, 200)}`, type: 'error' });
         }
 
-        if (!geminiResponse) {
-            return res.status(503).json({ error: `All AI models unavailable. Last error: ${lastError.substring(0, 200)}`, type: 'error' });
-        }
-
-        interface GeminiCandidate {
-    content?: {
-        parts?: Array<{ text?: string }>;
-    };
-}
-
-interface GeminiResponse {
-    candidates?: GeminiCandidate[];
-}
-
-        const data = (await geminiResponse.json()) as GeminiResponse;
-        const candidate = data.candidates?.[0];
-        if (!candidate || !candidate.content || !candidate.content.parts) {
-            console.error("Unexpected Gemini response structure:", JSON.stringify(data));
-            return res.status(500).json({ error: 'Unexpected response format from AI', type: 'error' });
-        }
-
-        // When using tools, the text might be nested or the first part might be a function call.
-        // We find the part that actually contains the text response.
-        const textPart = candidate.content.parts.find((p: any) => p.text);
-        if (!textPart) {
-            console.error("No text part found in Gemini response:", JSON.stringify(data));
-            return res.status(500).json({ error: 'No text returned from AI', type: 'error' });
-        }
-
-        const resultText = textPart.text;
+        const resultText = geminiResult.text;
 
         let result;
         try {
-            // Robustly extract JSON block even if model includes conversational text or markdown
-            const firstBrace = resultText.indexOf('{');
-            const lastBrace = resultText.lastIndexOf('}');
-            if (firstBrace !== -1 && lastBrace !== -1 && lastBrace >= firstBrace) {
-                const jsonString = resultText.substring(firstBrace, lastBrace + 1);
-                result = JSON.parse(jsonString);
-            } else {
-                throw new Error("No JSON object braces found in response");
-            }
+            result = extractJsonObject<Record<string, unknown>>(resultText);
         } catch {
             console.warn("Gemini output was not valid JSON. Forwarding raw text as clarification.", resultText);
             // If Gemini refuses to output JSON and gives a conversational text (like "I can't recognize this image"),
