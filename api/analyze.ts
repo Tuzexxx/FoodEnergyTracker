@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import { callGeminiJson, extractJsonObject, type GeminiPart } from './_gemini';
+import { callGeminiJson, extractJsonObject, type GeminiPart } from './_gemini.js';
 
 const ANALYZE_RESPONSE_SCHEMA: Record<string, unknown> = {
     type: 'object',

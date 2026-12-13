@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import { callGeminiJson, extractJsonObject } from './_gemini';
+import { callGeminiJson, extractJsonObject } from './_gemini.js';
 
 const COACH_ANALYSIS_SCHEMA: Record<string, unknown> = {
     type: 'object',
